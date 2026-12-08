@@ -9,6 +9,7 @@
 // in Postgres and every instance replays the same log on top of the same seed.
 import { emptyFields } from "@/lib/fields";
 import { reduce, seedState, type Action } from "@/lib/reducer";
+import { applyLoggedAction, findEntrySeq } from "@/lib/syncSession";
 import type { AppState } from "@/lib/types";
 
 export interface Entry { seq: number; client: string; cid: number; action: Action }
@@ -69,6 +70,7 @@ export function upgrade(s: AppState): AppState {
     messages: s.messages ?? [],
     cleryLog: s.cleryLog ?? [],
     officerUpdates: s.officerUpdates ?? [],
+    syncSeen: s.syncSeen ?? [],
     incidents: s.incidents.map((i) => ({
       ...i,
       fields: { ...emptyFields(), ...i.fields }, // cases saved before newer fields existed
@@ -188,7 +190,7 @@ async function catchUp(retry = true): Promise<Replica> {
   if (fresh.length) {
     let state = r.state;
     for (const e of fresh) {
-      try { state = apply(state, e.action); } catch { /* skip an action this build doesn't know */ }
+      try { state = applyLoggedAction(state, e, apply); } catch { /* skip an action this build doesn't know */ }
     }
     const seq = fresh[fresh.length - 1].seq;
     r = { state, seq, log: [...r.log, ...fresh].slice(-KEEP), snapSeq: r.snapSeq };
@@ -229,12 +231,16 @@ export async function readSync(after: number, asker: Asker): Promise<SyncBody> {
 export async function appendAction(client: string, cid: number, action: Action): Promise<number> {
   if (!sharedHub) {
     const hub = memHub();
-    hub.state = apply(hub.state, action);
+    const prior = findEntrySeq(hub.log, client, cid);
+    if (prior != null) return prior;
+    hub.state = applyLoggedAction(hub.state, { client, cid, action }, apply);
     const e = { seq: ++hub.seq, client, cid, action };
     hub.log.push(e);
     if (hub.log.length > KEEP) hub.log.splice(0, hub.log.length - KEEP);
     return e.seq;
   }
+  const prior = g.__edcReplica ? findEntrySeq(g.__edcReplica.log, client, cid) : null;
+  if (prior != null) return prior;
   apply((g.__edcReplica ?? (await initialised())).state, action); // validate before it enters the shared log
   const seq = await rpc<number>("sync_append", { p_ns: NS, p_client: client, p_cid: cid, p_action: action, p_keep: KEEP });
   return Number(seq);

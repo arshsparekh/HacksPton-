@@ -325,6 +325,7 @@ function reduceInner(s: AppState, a: Action): AppState {
       };
 
     case "START_CALL": {
+      if (s.incidents.some((i) => i.id === a.incidentId)) return s;
       const sc = scenarioById(a.scenarioId);
       if (!sc) return s;
       const b = buildingById(sc.buildingId)!;
@@ -719,6 +720,7 @@ function reduceInner(s: AppState, a: Action): AppState {
     }
 
     case "SEND_MESSAGE": {
+      if ((s.messages ?? []).some((m) => m.id === a.messageId)) return s;
       const off = s.officers.find((o) => o.id === a.officerId);
       const actor: EventActor = a.from === "dispatcher" ? "dispatcher" : "officer";
       const who = a.from === "dispatcher" ? "HQ" : (off?.callsign ?? a.officerId);

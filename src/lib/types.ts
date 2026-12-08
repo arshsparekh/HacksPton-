@@ -324,4 +324,9 @@ export interface AppState {
   activeIncidentId: string | null;
   /** Optional so state saved before this feature still loads. */
   officerUpdates?: OfficerUpdate[];
+  /**
+   * `${client}:${cid}` keys already applied from the sync log. A retried POST repeats the same key;
+   * replaying it must not assign the unit or open the case a second time. Optional on old snapshots.
+   */
+  syncSeen?: string[];
 }

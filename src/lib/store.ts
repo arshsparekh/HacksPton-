@@ -6,11 +6,21 @@
 import { useSyncExternalStore } from "react";
 import { emptyFields } from "./fields";
 import { reduce, seedState, type Action } from "./reducer";
+import {
+  applyLoggedAction,
+  createOutbox,
+  dropPending,
+  enqueue,
+  nextAttempt,
+  noteAccepted,
+  notePoll,
+  retryDelayMs,
+  type Outbox,
+} from "./syncSession";
 import type { AppState } from "./types";
 
 export { reduce, seedState, type Action } from "./reducer";
 
-interface Pending { cid: number; action: Action }
 export interface SyncResponse {
   seq: number;
   snapshot?: AppState;
@@ -30,7 +40,7 @@ const clientId = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypt
 
 let confirmed: AppState = SERVER_SNAPSHOT;
 let confirmedSeq = -1;
-let pending: Pending[] = [];
+let box: Outbox<Action> = createOutbox();
 let nextCid = 1;
 let state: AppState = SERVER_SNAPSHOT;
 let started = false;
@@ -44,7 +54,7 @@ let online = false;
 const listeners = new Set<() => void>();
 
 function rebuild() {
-  const next = pending.reduce((s, p) => reduce(s, p.action), confirmed);
+  const next = box.pending.reduce((s, p) => reduce(s, p.action), confirmed);
   if (next !== state) state = next;
   listeners.forEach((l) => l());
 }
@@ -64,6 +74,7 @@ async function poll() {
         messages: j.snapshot.messages ?? [],
         cleryLog: j.snapshot.cleryLog ?? [],
         officerUpdates: j.snapshot.officerUpdates ?? [],
+        syncSeen: j.snapshot.syncSeen ?? [],
         incidents: j.snapshot.incidents.map((i) => ({
           ...i,
           fields: { ...emptyFields(), ...i.fields },
@@ -71,12 +82,13 @@ async function poll() {
           mentionedPlaces: i.mentionedPlaces ?? [],
         })),
       };
-      pending = []; // server state already contains anything we sent before a restart/trim
     }
     for (const a of j.actions ?? []) {
-      confirmed = reduce(confirmed, a.action);
-      if (a.client === clientId) pending = pending.filter((p) => p.cid !== a.cid);
+      confirmed = applyLoggedAction(confirmed, a, reduce);
     }
+    // Drop only actions this poll proved the server has. A POST that failed stays in the overlay
+    // so HQ cannot show a unit as sent while every other screen still has the old state.
+    box = notePoll(box, clientId, { seq: j.seq, snapshot: !!j.snapshot, actions: j.actions });
     confirmedSeq = j.seq;
     serverSkew = j.now - Date.now();
     if (JSON.stringify(j.terminals) !== JSON.stringify(terminals)) terminals = j.terminals;
@@ -99,16 +111,50 @@ function ensureStarted() {
 export function act(action: Action) {
   ensureStarted();
   const cid = nextCid++;
-  pending.push({ cid, action });
+  box = enqueue(box, cid, action);
   rebuild();
-  fetch("/api/sync", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: clientId, cid, action }) })
-    .then((res) => { if (!res.ok) throw new Error(`sync ${res.status}`); })
-    .catch(() => {
-      // Server unreachable: keep the change locally so this screen still works on its own.
-      confirmed = reduce(confirmed, action);
-      pending = pending.filter((p) => p.cid !== cid);
-      rebuild();
+  void sendAction(cid, action, 0);
+}
+
+/** POST one action. The same cid is reused on retry so the server can ignore a duplicate delivery. */
+async function sendAction(cid: number, action: Action, attempt: number) {
+  let status: number | null = null;
+  let seq: number | null = null;
+  try {
+    const res = await fetch("/api/sync", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client: clientId, cid, action }),
     });
+    status = res.status;
+    if (res.ok) {
+      const body = (await res.json()) as { seq?: unknown };
+      const n = typeof body.seq === "number" ? body.seq : Number(body.seq);
+      seq = Number.isFinite(n) && n >= 1 ? n : null;
+      if (seq == null) status = null;
+    }
+  } catch {
+    status = null;
+  }
+  if (!box.pending.some((p) => p.cid === cid)) return;
+  if (status === 400) {
+    box = dropPending(box, cid);
+    rebuild();
+    return;
+  }
+  if (status != null && status >= 200 && status < 300 && seq != null) {
+    box = noteAccepted(box, cid, seq, confirmedSeq);
+    rebuild();
+    return;
+  }
+  // Do not copy the action into confirmed. That used to make this screen keep a dispatch the
+  // server never stored, so the officer terminal never received it and a later snapshot erased it.
+  if (nextAttempt(online, attempt) === "drop") {
+    box = dropPending(box, cid);
+    rebuild();
+    return;
+  }
+  setTimeout(() => { void sendAction(cid, action, attempt + 1); }, retryDelayMs(attempt));
 }
 
 /** Call from a patrol terminal page so dispatch knows that unit is signed in (and notices if it drops). */
