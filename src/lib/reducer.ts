@@ -12,6 +12,24 @@ import type {
 /** The seed building with this name, if any (so older pages that look up buildingId still work). */
 const buildingByName = (name: string) => BUILDINGS.find((b) => b.name.toLowerCase() === name.toLowerCase());
 
+/** Desk transcripts only grow or rewrite a line in place. A shorter snapshot, or a line that lost
+ *  trailing words, is an older poll from another screen and must not replace the shared copy. */
+function isStaleDeskTranscript(current: TranscriptSegment[], incoming: TranscriptSegment[]): boolean {
+  if (incoming.length < current.length) return true;
+  if (incoming.length > current.length) return false;
+  for (let i = 0; i < current.length; i++) {
+    const prev = current[i];
+    const next = incoming[i];
+    if (prev.speaker !== next.speaker) continue;
+    if (next.text.length < prev.text.length && prev.text.startsWith(next.text)) return true;
+    if (prev.original) {
+      if (!next.original && (next.text === prev.text || prev.text.startsWith(next.text))) return true;
+      if (next.original && next.original.length < prev.original.length && prev.original.startsWith(next.original)) return true;
+    }
+  }
+  return false;
+}
+
 export type Action =
   | { type: "START_CALL"; at: number; incidentId: string; number: string; scenarioId: string }
   | { type: "REVEAL_SEGMENT"; at: number; incidentId: string }
@@ -521,6 +539,7 @@ function reduceInner(s: AppState, a: Action): AppState {
     case "SET_DESK_TRANSCRIPT": {
       const inc = s.incidents.find((i) => i.id === a.incidentId);
       if (!inc || !inc.deskCallId || JSON.stringify(inc.transcript) === JSON.stringify(a.transcript)) return s;
+      if (isStaleDeskTranscript(inc.transcript, a.transcript)) return s;
       return mapIncident(s, inc.id, (i) => ({ ...i, transcript: a.transcript }));
     }
 
