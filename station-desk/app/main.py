@@ -38,8 +38,25 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
-TRANSCRIPTS = Path(os.environ.get("DESK_TRANSCRIPTS", str(ROOT / "transcripts")))
-DB_PATH = os.environ.get("DESK_DB", str(ROOT / "data" / "desk.db"))
+
+
+def desk_storage_paths():
+    """SQLite and transcript files. Vercel's app directory is read-only, so the
+    default paths under the repo crash the function on import; /tmp is writable
+    for the life of that instance."""
+    db = os.environ.get("DESK_DB", "").strip()
+    transcripts = os.environ.get("DESK_TRANSCRIPTS", "").strip()
+    if os.environ.get("VERCEL", "").strip():
+        db = db or "/tmp/desk.db"
+        transcripts = transcripts or "/tmp/desk-transcripts"
+    else:
+        db = db or str(ROOT / "data" / "desk.db")
+        transcripts = transcripts or str(ROOT / "transcripts")
+    return db, transcripts
+
+
+DB_PATH, TRANSCRIPTS = desk_storage_paths()
+TRANSCRIPTS = Path(TRANSCRIPTS)
 
 AUDIO_TYPES = {
     ".wav": "audio/wav",

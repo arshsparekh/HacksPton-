@@ -424,3 +424,41 @@ class PlaceNameTests(unittest.TestCase):
 
         text = "I think the proof is in the commons, I mean first of all."
         self.assertEqual(correct_places(text), text)
+
+
+class DeskStoragePathTests(unittest.TestCase):
+    def test_vercel_defaults_to_tmp_when_paths_are_unset(self):
+        from app.main import desk_storage_paths
+
+        old = {key: os.environ.get(key) for key in ("VERCEL", "DESK_DB", "DESK_TRANSCRIPTS")}
+        try:
+            os.environ["VERCEL"] = "1"
+            os.environ.pop("DESK_DB", None)
+            os.environ.pop("DESK_TRANSCRIPTS", None)
+            db, transcripts = desk_storage_paths()
+            self.assertEqual(db, "/tmp/desk.db")
+            self.assertEqual(transcripts, "/tmp/desk-transcripts")
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_explicit_paths_win_on_vercel(self):
+        from app.main import desk_storage_paths
+
+        old = {key: os.environ.get(key) for key in ("VERCEL", "DESK_DB", "DESK_TRANSCRIPTS")}
+        try:
+            os.environ["VERCEL"] = "1"
+            os.environ["DESK_DB"] = "/tmp/custom-desk.db"
+            os.environ["DESK_TRANSCRIPTS"] = "/tmp/custom-transcripts"
+            db, transcripts = desk_storage_paths()
+            self.assertEqual(db, "/tmp/custom-desk.db")
+            self.assertEqual(transcripts, "/tmp/custom-transcripts")
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
