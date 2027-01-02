@@ -163,7 +163,7 @@ export function ConsoleApp({ fontClass }: { fontClass: string }) {
     try {
       const res = await fetch("/api/extract", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ category: inc.category, transcript: transcript.map(({ id, speaker, text }) => ({ id, speaker, text })), confirmed }),
+        body: JSON.stringify({ category: inc.category, transcript: transcript.slice(-200).map(({ id, speaker, text }) => ({ id, speaker, text })), confirmed }),
       });
       const j = (await res.json()) as ExtractResponse | ExtractError;
       if (!j.ok) throw new Error(j.message);
